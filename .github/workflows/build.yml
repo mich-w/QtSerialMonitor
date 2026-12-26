@@ -56,7 +56,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl file git sudo g++ cmake ninja-build xvfb xauth \
+            ca-certificates curl file git sudo python3-pip g++ cmake ninja-build xvfb xauth \
             libgl-dev libegl-dev libopengl-dev libfontconfig1 libdbus-1-3 libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
@@ -68,6 +68,7 @@ jobs:
           version: '6.8.*'
           modules: qtserialport qtgraphs qtquick3d qtshadertools
           cache: true
+          setup-python: false # the runner's Python needs a newer glibc than the container has
 
       # QTSM_NO_PIE only matters for launching the bare binary from a file manager.
       - name: Configure
