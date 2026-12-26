@@ -74,6 +74,21 @@ class TestMainWindow : public QObject
         return names;
     }
 
+#ifdef Q_OS_LINUX
+    static bool qtReportsLostPort()
+    {
+        const int device = posix_openpt(O_RDWR | O_NOCTTY);
+        if (device < 0 || grantpt(device) != 0 || unlockpt(device) != 0)
+            return false;
+        QSerialPort serialPort;
+        serialPort.setPortName(QString::fromLocal8Bit(ptsname(device)));
+        const bool opened = serialPort.open(QIODevice::ReadWrite);
+        QSignalSpy errors(&serialPort, &QSerialPort::errorOccurred);
+        ::close(device);
+        return opened && errors.wait(1000);
+    }
+#endif
+
 private slots:
     void initTestCase()
     {
@@ -1157,6 +1172,9 @@ private slots:
 #ifdef Q_OS_LINUX
     void cancelledReconnectClosesLog() // the next device's data used to go into the old log file
     {
+        if (!qtReportsLostPort())
+            QSKIP("this Qt version does not report a serial port that disappeared (seen with 5.15.19)");
+
         QTemporaryDir logs;
         find<QPushButton>("pushButtonUDPConnect")->setChecked(false);
         const QString oldPath = find<QLineEdit>("lineEditSaveLogPath")->text();
