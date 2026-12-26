@@ -57,7 +57,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl file git sudo python3-pip g++ cmake ninja-build xvfb xauth \
-            libgl-dev libegl-dev libopengl-dev libfontconfig1 libdbus-1-3 libxkbcommon-x11-0 \
+            libgl-dev libegl-dev libopengl-dev libfontconfig1 libdbus-1-3 libcups2 libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
 
