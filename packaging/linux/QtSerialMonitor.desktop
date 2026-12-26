@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=QtSerialMonitor
+GenericName=Serial Monitor
+Comment=Serial monitor with data plotting
+Exec=QtSerialMonitor
+Icon=QtSerialMonitor
+Terminal=false
+Categories=Development;Electronics;Qt;
+Keywords=serial;uart;arduino;plotter;terminal;
+StartupWMClass=QtSerialMonitor

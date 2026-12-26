@@ -40,6 +40,78 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  appimage:
+    name: Linux AppImage (Qt 6.8)
+    runs-on: ubuntu-24.04
+    # Built on an old distribution on purpose: the AppImage needs at least the glibc it was built with.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      APPIMAGE_EXTRACT_AND_RUN: 1 # no FUSE in the container
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl file git sudo g++ cmake ninja-build xvfb xauth \
+            libgl-dev libegl-dev libopengl-dev libfontconfig1 libdbus-1-3 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+      - uses: actions/checkout@v7
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          modules: qtserialport qtgraphs qtquick3d qtshadertools
+          cache: true
+
+      # QTSM_NO_PIE only matters for launching the bare binary from a file manager.
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX=/usr -DQTSM_NO_PIE=OFF
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        env:
+          QML_SOURCES_PATHS: ${{ github.workspace }}/src/qml
+          LDAI_OUTPUT: QtSerialMonitor-linux-x86_64.AppImage
+        run: |
+          base=https://github.com/linuxdeploy
+          curl -sSfLO "$base/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage"
+          curl -sSfLO "$base/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage"
+          sha256sum -c <<'EOF'
+          c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  linuxdeploy-x86_64.AppImage
+          15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724  linuxdeploy-plugin-qt-x86_64.AppImage
+          EOF
+          chmod +x linuxdeploy*.AppImage
+          export QMAKE="$(command -v qmake)"
+          DESTDIR="$PWD/AppDir" cmake --install build
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt --output appimage
+
+      # Without the Qt paths set by install-qt-action, so that only the bundled Qt can be used.
+      - name: Check that the AppImage starts
+        run: |
+          status=0
+          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH \
+            timeout 15 xvfb-run -a ./QtSerialMonitor-linux-x86_64.AppImage --demo || status=$?
+          test "$status" -eq 124 # still running when the time was up
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: QtSerialMonitor-linux
+          path: QtSerialMonitor-linux-x86_64.AppImage
+          if-no-files-found: error
+
   windows:
     name: Windows (Qt 6)
     runs-on: windows-2022
@@ -81,7 +153,29 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/Release/QtSerialMonitor.exe dist/
-          windeployqt --release --no-translations --no-opengl-sw --qmldir src/qml dist/QtSerialMonitor.exe
+          windeployqt --release --no-translations --no-opengl-sw --no-compiler-runtime --qmldir src/qml dist/QtSerialMonitor.exe
+          # Ship the Microsoft C++ runtime next to the exe, so nothing has to be installed first.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\14.*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw "Microsoft C++ runtime not found in $vs" }
+          Copy-Item "$crt\*.dll" dist/
+
+      # With a PATH without Qt: the app must start using only the files in dist.
+      - name: Check that the package starts
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_PLUGIN_PATH = $null
+          $env:QML2_IMPORT_PATH = $null
+          $app = Start-Process dist/QtSerialMonitor.exe -ArgumentList '--demo' -PassThru
+          Start-Sleep -Seconds 10
+          if ($app.HasExited) { throw "The app exited with code $($app.ExitCode)" }
+          $app.Refresh()
+          $modules = $app.Modules | Where-Object ModuleName -match '^(Qt6Core|vcruntime140|msvcp140)' | Select-Object -ExpandProperty FileName
+          $modules
+          $app | Stop-Process
+          $dist = (Resolve-Path dist).Path
+          if (-not $modules -or ($modules | Where-Object { -not $_.StartsWith($dist) })) { throw 'Qt or the C++ runtime was not loaded from the package' }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -134,7 +228,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos]
+    needs: [linux, appimage, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -146,6 +240,11 @@ jobs:
       - name: Zip Windows build
         run: cd artifacts && zip -r "../QtSerialMonitor-${GITHUB_REF_NAME}-windows-x64.zip" QtSerialMonitor-windows-x64
 
+      - name: Rename Linux AppImage
+        run: |
+          mv artifacts/QtSerialMonitor-linux/QtSerialMonitor-linux-x86_64.AppImage "QtSerialMonitor-${GITHUB_REF_NAME}-linux-x86_64.AppImage"
+          chmod +x QtSerialMonitor-*.AppImage
+
       - name: Rename macOS image
         run: mv artifacts/QtSerialMonitor-macos/QtSerialMonitor.dmg "QtSerialMonitor-${GITHUB_REF_NAME}-macos.dmg"
 
@@ -153,6 +252,8 @@ jobs:
         with:
           draft: true
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
+            QtSerialMonitor-*-linux-x86_64.AppImage
             QtSerialMonitor-*-windows-x64.zip
             QtSerialMonitor-*-macos.dmg

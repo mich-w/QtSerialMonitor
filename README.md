@@ -31,7 +31,13 @@ Serial monitor and live data plotter built with [Qt](https://www.qt.io/). Made w
 
 ## Download
 
-Builds for Windows and macOS are attached to each [release](https://github.com/mich-w/QtSerialMonitor/releases). On Linux, [build from source](#building-from-source) - it only takes a minute. See [CHANGELOG.md](CHANGELOG.md) for what's new.
+Builds for Windows, Linux and macOS are attached to each [release](https://github.com/mich-w/QtSerialMonitor/releases):
+
+- **Windows** - unpack the `.zip` and run `QtSerialMonitor.exe`.
+- **Linux** (x86_64) - make the `.AppImage` executable (`chmod +x QtSerialMonitor-*.AppImage`) and run it. Works on Ubuntu 22.04 and other distributions of that age or newer. Or [build from source](#building-from-source) - it only takes a minute.
+- **macOS** - open the `.dmg`.
+
+See [CHANGELOG.md](CHANGELOG.md) for what's new.
 
 ## Quick start
 
