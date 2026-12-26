@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QSerialPort>
 #include <QSerialPortInfo>
+#include <QTimer>
 
 enum SERIAL_READ_MODE
 {
@@ -33,11 +34,18 @@ public slots:
     void readString();
 
 private slots:
+    void readUnfinishedLine();
     void handleError(QSerialPort::SerialPortError error);
 
 private:
     QSerialPort *serialDevice = nullptr;
     SERIAL_READ_MODE stringReadMode = canReadLine_ReadLine;
+
+    // The canReadLine modes wait for a line end. Data without one (prompts, binary) is passed on
+    // when the port has been quiet for a moment or a lot of it has piled up.
+    static constexpr int UnfinishedLineTimeoutMs = 100;
+    static constexpr qint64 MaxUnfinishedLineBytes = 4096;
+    QTimer unfinishedLineTimer;
 };
 
 #endif // SERIAL_H

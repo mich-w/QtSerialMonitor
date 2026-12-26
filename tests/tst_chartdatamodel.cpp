@@ -1,8 +1,10 @@
 #include "chartdatamodel.h"
+#include "csvexport.h"
 #include "qcustomplot.h"
 
 #include <QAbstractItemModelTester>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
 #include <QtTest>
 
 class TestChartDataModel : public QObject
@@ -55,6 +57,24 @@ private slots:
         QCOMPARE(cell(3, 2), QString("-3"));
         QCOMPARE(cell(0, 0), ChartDataModel::timeText(1.0));
         QCOMPARE(ChartDataModel::timeText(3600 * 10 + 0.25), QString("10:00:00:250"));
+    }
+
+    void exactValuesForExport() // the export used to write the rounded display text
+    {
+        addGraph("a")->addData({1.0, 2.0, 3.0}, {1234567.8, 101325.25, 1700000000123.0});
+        model->refresh();
+        QCOMPARE(cell(0, 1), QString("1.23457e+06"));
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath("samples.csv");
+        QVERIFY(CsvExport::writeTable(path, model));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QStringList lines = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(lines.count(), 4);
+        QCOMPARE(lines[1], "\"" + ChartDataModel::timeText(1.0) + "\",\"1234567.8\"");
+        QVERIFY(lines[2].endsWith(",\"101325.25\""));
+        QVERIFY(lines[3].endsWith(",\"1700000000123\""));
     }
 
     void repeatedKeyGetsOwnRows()

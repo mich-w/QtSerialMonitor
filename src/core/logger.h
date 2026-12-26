@@ -24,11 +24,12 @@ public:
     // Several records (lines) may come at once: a label that repeats starts the next row.
     // timesMsOfDay (optional, parallel to dataList): when each value arrived, used for the time column.
     void writeLogCSV(QStringList labelList, QList<double> dataList, const QList<long> &timesMsOfDay = {}, bool addTime = true);
-    void writeLogTXTLine(QString lineToAppend, bool simplifyText);
+    // One log line per received line. timesMsOfDay (optional): when each line arrived.
+    void writeLogTXTLine(QString lineToAppend, bool simplifyText, const QList<long> &timesMsOfDay = {});
     void writeLogTXTParsedData(QStringList labelList, QList<double> dataList, const QList<long> &timesMsOfDay = {});
-signals:
 
-public slots:
+    // Column that holds the values of this label: "time" is taken by the logger's own time stamps.
+    static QString csvColumnName(const QString &label);
 
 private:
     static QString timeStamp(long msOfDay = -1);

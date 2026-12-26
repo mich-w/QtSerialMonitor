@@ -1,4 +1,5 @@
 #include "logger.h"
+#include "localtime.h"
 
 #include <QTemporaryDir>
 #include <QtTest>
@@ -16,6 +17,8 @@ class TestLogger : public QObject
     }
 
 private slots:
+    void initTestCase() { useNonUtcTimeZone(); }
+
     void csvColumnsStayAligned()
     {
         QTemporaryDir dir;
@@ -114,6 +117,50 @@ private slots:
         // Timestamp must parse as ISO 8601 with milliseconds (minutes, not month).
         const QString stamp = lines[0].section(' ', 0, 0);
         QVERIFY2(QDateTime::fromString(stamp, Qt::ISODateWithMs).isValid(), qPrintable(stamp));
+    }
+
+    void rawLinesOfOneBatchStaySeparate() // "Simplify whitespace" used to join them into one line
+    {
+        QTemporaryDir dir;
+        {
+            Logger logger;
+            QVERIFY(logger.beginLog(dir.path(), false, "x.txt", true));
+            const QList<long> times = {QTime(10, 0, 0, 100).msecsSinceStartOfDay(), QTime(10, 0, 0, 200).msecsSinceStartOfDay()};
+            logger.writeLogTXTLine("temp   1\r\n temp 2\n", true, times);
+        }
+        const auto lines = readLines(dir.filePath("x.txt"));
+        QCOMPARE(lines.count(), 2);
+        QVERIFY(lines[0].endsWith("Z temp 1"));
+        QVERIFY(lines[1].endsWith("Z temp 2"));
+        // Each line has the time it arrived.
+        QCOMPARE(QDateTime::fromString(lines[0].section(' ', 0, 0), Qt::ISODateWithMs).toLocalTime().time(), QTime(10, 0, 0, 100));
+        QCOMPARE(QDateTime::fromString(lines[1].section(' ', 0, 0), Qt::ISODateWithMs).toLocalTime().time(), QTime(10, 0, 0, 200));
+    }
+
+    void deviceValueCalledTime() // used to replace the time stamp of the row
+    {
+        QTemporaryDir dir;
+        {
+            Logger logger;
+            QVERIFY(logger.beginLog(dir.path(), false, "x.csv", true));
+            logger.writeLogCSV({"time", "temp"}, {12345, 5});
+        }
+        const auto lines = readLines(dir.filePath("x.csv"));
+        QCOMPARE(lines.count(), 2);
+        QCOMPARE(lines[0], QString("\"time\",\"time (device)\",\"temp\""));
+        QVERIFY(QDateTime::fromString(lines[1].section(',', 0, 0), Qt::ISODateWithMs).isValid());
+        QVERIFY(lines[1].endsWith(",12345,5"));
+    }
+
+    void numbersKeepAllDigits()
+    {
+        QTemporaryDir dir;
+        {
+            Logger logger;
+            QVERIFY(logger.beginLog(dir.path(), false, "x.csv", true));
+            logger.writeLogCSV({"a", "b"}, {1700000000123.0, 101325.25});
+        }
+        QVERIFY(readLines(dir.filePath("x.csv"))[1].endsWith(",1700000000123,101325.25"));
     }
 
     void createsMissingDirectory()

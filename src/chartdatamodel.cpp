@@ -196,7 +196,7 @@ QVariant ChartDataModel::data(const QModelIndex &index, int role) const
 
     if (role == Qt::TextAlignmentRole && index.column() > 0)
         return int(Qt::AlignRight | Qt::AlignVCenter);
-    if (role != Qt::DisplayRole)
+    if (role != Qt::DisplayRole && role != Qt::EditRole) // EditRole = the exact value, for export
         return QVariant();
 
     const double key = rowKeys[size_t(index.row())];
@@ -215,7 +215,7 @@ QVariant ChartDataModel::data(const QModelIndex &index, int role) const
         ++it;
     if (it == data->constEnd() || it->key != key)
         return QVariant();
-    return QString::number(it->value);
+    return role == Qt::EditRole ? QVariant(it->value) : QVariant(QString::number(it->value));
 }
 
 QVariant ChartDataModel::headerData(int section, Qt::Orientation orientation, int role) const

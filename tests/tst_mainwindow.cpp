@@ -25,8 +25,15 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QNetworkDatagram>
+#include <QClipboard>
 #include <QUdpSocket>
 #include <QtTest>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+#endif
 
 class TestMainWindow : public QObject
 {
@@ -972,6 +979,218 @@ private slots:
         QTRY_COMPARE(collect(), QByteArray("a b"));
         find<QCheckBox>("checkBoxSendKey")->setChecked(false);
     }
+
+    void copyWorksInSendKeysMode() // Ctrl+C used to go to the device as 0x03
+    {
+        QUdpSocket receiver;
+        QVERIFY(receiver.bind(QHostAddress(QHostAddress::LocalHost), quint16(0)));
+        find<QSpinBox>("spinBoxUDPTargetPort")->setValue(receiver.localPort());
+        find<QComboBox>("comboBoxUDPSendMode")->setCurrentText("LocalHost");
+        find<QCheckBox>("checkBoxSendKey")->setChecked(true);
+
+        auto *text = find<QPlainTextEdit>("textBrowserLogs");
+        text->setPlainText("copy me");
+        QApplication::clipboard()->clear();
+        QTest::keyClick(text, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(text, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(QApplication::clipboard()->text(), QString("copy me"));
+        QTest::qWait(50);
+        QVERIFY(!receiver.hasPendingDatagrams());
+        find<QCheckBox>("checkBoxSendKey")->setChecked(false);
+    }
+
+    void logFormatIsKept() // after a restart CSV rows went into the .txt log
+    {
+        const QString settingsFile = QSettings(QSettings::IniFormat, QSettings::UserScope, "QtSerialMonitor", "QtSerialMonitor").fileName();
+        find<QComboBox>("comboBoxLogFormat")->setCurrentText(".txt");
+        find<QLineEdit>("lineEditSaveFileName")->setText("mylog.txt");
+        QVERIFY(QMetaObject::invokeMethod(window, "on_aboutToQuitSlot"));
+        {
+            MainWindow restarted;
+            QCOMPARE(restarted.findChild<QComboBox *>("comboBoxLogFormat")->currentText(), QString(".txt"));
+            QCOMPARE(restarted.findChild<QLineEdit *>("lineEditSaveFileName")->text(), QString("mylog.txt"));
+        }
+        {
+            QSettings old(settingsFile, QSettings::IniFormat); // saved by a version that did not keep the format
+            old.remove("GUI_Elements/comboBoxLogFormat.currentIndex");
+        }
+        {
+            MainWindow restarted;
+            QCOMPARE(restarted.findChild<QComboBox *>("comboBoxLogFormat")->currentText(), QString(".txt"));
+            QCOMPARE(restarted.findChild<QLineEdit *>("lineEditSaveFileName")->text(), QString("mylog.txt"));
+        }
+        QSettings(settingsFile, QSettings::IniFormat).clear();
+    }
+
+    void loggingFailureIsReported_data()
+    {
+        QTest::addColumn<bool>("automatic");
+        QTest::newRow("manual") << false;
+        QTest::newRow("auto") << true;
+    }
+
+    void loggingFailureIsReported() // the button used to show logging as active although no file was open
+    {
+        QFETCH(bool, automatic);
+        QTemporaryDir dir;
+        QFile file(dir.filePath("file"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        find<QPushButton>("pushButtonUDPConnect")->setChecked(false);
+        const QString oldPath = find<QLineEdit>("lineEditSaveLogPath")->text();
+        find<QLineEdit>("lineEditSaveLogPath")->setText(dir.filePath("file/logs")); // can't be created below a file
+        auto *button = find<QPushButton>("pushButtonLogging");
+        auto *autoLog = find<QCheckBox>("checkBoxAutoLogging");
+        if (automatic)
+            autoLog->setChecked(true);
+        else
+        {
+            find<QLineEdit>("lineEditSaveFileName")->setText("x.csv");
+            button->setChecked(true);
+        }
+        QVERIFY(button->isChecked()); // waits for a connection
+
+        find<QPushButton>("pushButtonUDPConnect")->setChecked(true);
+        QVERIFY(!button->isChecked());
+        QVERIFY(!autoLog->isChecked());
+        QCOMPARE(button->text(), QString("Enable Logging"));
+        QVERIFY(logText().contains("Unable to open the log file"));
+
+        autoLog->setChecked(true); // while connected: same result
+        QVERIFY(!autoLog->isChecked());
+        QVERIFY(!button->isChecked());
+        find<QLineEdit>("lineEditSaveLogPath")->setText(oldPath);
+    }
+
+    void clearAllAndParserMemory() // looked at "Clear chart on load" instead of "Clear on reset"
+    {
+        auto *clearMemory = find<QCheckBox>("checkBoxClearRAMOnReset");
+        find<QCheckBox>("checkBoxRAMClearChart")->setChecked(true);
+        for (bool clear : {false, true})
+        {
+            clearMemory->setChecked(clear);
+            send("m 1");
+            QTRY_COMPARE(graphNames(), QStringList{"m"});
+            find<QPushButton>("pushButtonClearAll")->click();
+            QVERIFY(graphNames().isEmpty());
+            find<QPushButton>("pushButtonLoadRAMBuffer")->click();
+            QCOMPARE(graphNames(), clear ? QStringList() : QStringList{"m"});
+        }
+        clearMemory->setChecked(false);
+    }
+
+    void failedImportKeepsChart() // the chart was cleared before the file was read
+    {
+        send("live 1");
+        QTRY_COMPARE(graphNames(), QStringList{"live"});
+
+        QTemporaryDir dir;
+        QFile empty(dir.filePath("nothing.txt"));
+        QVERIFY(empty.open(QIODevice::WriteOnly));
+        empty.write("no values here\n");
+        empty.close();
+        QVERIFY(window->importFile(empty.fileName()));
+        QTRY_VERIFY(logText().contains("No values found in nothing.txt"));
+        QCOMPARE(graphNames(), QStringList{"live"});
+
+        QFile big(dir.filePath("big.txt"));
+        QVERIFY(big.open(QIODevice::WriteOnly));
+        big.write(QByteArray("a 1 b 2 c 3 d 4\n").repeated(500000));
+        big.close();
+        QVERIFY(window->importFile(big.fileName()));
+        auto *progress = window->findChild<QProgressDialog *>("importProgress");
+        QVERIFY(progress);
+        QPushButton *cancel = progress->findChild<QPushButton *>();
+        QVERIFY(cancel);
+        cancel->click();
+        QTRY_VERIFY(logText().contains("Import cancelled"));
+        QCOMPARE(graphNames(), QStringList{"live"});
+        QCOMPARE(find<QCustomPlot>("widgetChart")->graph(0)->dataCount(), 1);
+    }
+
+    void graphOptionsKeepData() // with an empty parser memory every option change erased the chart
+    {
+        find<QCheckBox>("checkBoxAutoSaveBuffer")->setChecked(false);
+        auto *chart = find<QCustomPlot>("widgetChart");
+        auto *maxGraphs = find<QSpinBox>("spinBoxMaxGraphs");
+        auto *mode = find<QComboBox>("comboBoxGraphDisplayMode");
+        auto *labels = find<QLineEdit>("lineEditCustomParsingRules");
+        maxGraphs->setValue(3);
+
+        send("a 1 b 2 c 3 d 4");
+        QTRY_COMPARE(graphNames(), (QStringList{"a", "b", "c"}));
+        const QColor colorOfC = chart->graph(2)->pen().color();
+
+        maxGraphs->setValue(2);
+        QCOMPARE(graphNames(), (QStringList{"a", "b"}));
+        QCOMPARE(chart->graph(0)->dataCount(), 1);
+        QTest::qWait(20);
+        send("a 5 b 6 c 7 d 8"); // hidden graphs are still recorded
+        QTRY_COMPARE(chart->graph(0)->dataCount(), 2);
+
+        maxGraphs->setValue(3); // c was there before, so it comes back first
+        QCOMPARE(graphNames(), (QStringList{"a", "b", "c"}));
+        QCOMPARE(chart->graph(2)->dataCount(), 2);
+        QCOMPARE(chart->graph(2)->pen().color(), colorOfC);
+
+        labels->setText("d");
+        QVERIFY(QMetaObject::invokeMethod(window, "on_lineEditCustomParsingRules_editingFinished"));
+        mode->setCurrentIndex(1); // Include
+        QCOMPARE(graphNames(), QStringList{"d"});
+        QCOMPARE(chart->graph(0)->dataCount(), 2);
+
+        mode->setCurrentIndex(0);
+        maxGraphs->setValue(10);
+        QStringList names = graphNames();
+        names.sort();
+        QCOMPARE(names, (QStringList{"a", "b", "c", "d"}));
+        for (int i = 0; i < 4; ++i)
+            QCOMPARE(chart->graph(i)->dataCount(), 2);
+
+        find<QPushButton>("pushButtonClearAll")->click(); // nothing hidden comes back after this
+        maxGraphs->setValue(9);
+        maxGraphs->setValue(10);
+        QVERIFY(graphNames().isEmpty());
+        labels->clear();
+        find<QCheckBox>("checkBoxAutoSaveBuffer")->setChecked(true);
+    }
+
+#ifdef Q_OS_LINUX
+    void cancelledReconnectClosesLog() // the next device's data used to go into the old log file
+    {
+        QTemporaryDir logs;
+        find<QPushButton>("pushButtonUDPConnect")->setChecked(false);
+        const QString oldPath = find<QLineEdit>("lineEditSaveLogPath")->text();
+        find<QLineEdit>("lineEditSaveLogPath")->setText(logs.path());
+        find<QCheckBox>("checkBoxAutoLogging")->setChecked(true);
+        find<QCheckBox>("checkBoxAutoReconnect")->setChecked(true);
+
+        const int device = posix_openpt(O_RDWR | O_NOCTTY); // stands in for the board
+        QVERIFY(device >= 0 && grantpt(device) == 0 && unlockpt(device) == 0);
+        auto *devices = find<QComboBox>("comboBoxDevices");
+        devices->addItem("board", QString::fromLocal8Bit(ptsname(device)));
+        devices->setCurrentIndex(devices->count() - 1);
+        auto *connectButton = find<QPushButton>("pushButtonSerialConnect");
+        connectButton->setChecked(true);
+        QVERIFY(connectButton->isChecked());
+        QCOMPARE(write(device, "x 1\nlogin: ", 11), ssize_t(11));
+        QTRY_COMPARE(graphNames(), QStringList{"x"});
+        QTRY_VERIFY(logText().contains("login: "));
+
+        ::close(device); // unplugged
+        QTRY_VERIFY(connectButton->text().contains("Reconnecting"));
+        connectButton->setChecked(false);
+        QVERIFY(logText().contains("Reconnecting cancelled"));
+
+        window->startDemo(100);
+        QTest::qWait(100);
+        connectButton->setChecked(false);
+        QCOMPARE(QDir(logs.path()).entryList(QDir::Files).count(), 2);
+
+        find<QCheckBox>("checkBoxAutoReconnect")->setChecked(false);
+        find<QCheckBox>("checkBoxAutoLogging")->setChecked(false);
+        find<QLineEdit>("lineEditSaveLogPath")->setText(oldPath);
+    }
+#endif
 
     void tracerToggleAndClearAll() // used to leave dangling pointers inside QCustomPlot
     {

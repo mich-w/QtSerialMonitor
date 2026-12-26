@@ -1,4 +1,5 @@
 #include "logger.h"
+#include "numberformat.h"
 
 #include <QSet>
 
@@ -138,15 +139,18 @@ void Logger::writeLine(const QString &line)
     logFile->flush();
 }
 
-void Logger::writeLogTXTLine(QString lineToAppend, bool simplifyText)
+void Logger::writeLogTXTLine(QString lineToAppend, bool simplifyText, const QList<long> &timesMsOfDay)
 {
-    QString text = simplifyText ? lineToAppend.simplified() : lineToAppend;
-
-    // Keep one timestamp per received line, even for multi-line chunks.
-    const QString stamp = timeStamp() + " ";
-    const QStringList lines = text.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
-    for (const auto &line : lines)
-        writeLine(stamp + line);
+    // Split before simplifying: simplified() turns line breaks into spaces.
+    static const QRegularExpression lineBreaks("[\\r\\n]+");
+    const QStringList lines = lineToAppend.split(lineBreaks, Qt::SkipEmptyParts);
+    const bool haveTimes = timesMsOfDay.count() == lines.count();
+    for (auto i = 0; i < lines.count(); ++i)
+    {
+        const QString line = simplifyText ? lines[i].simplified() : lines[i];
+        if (!line.isEmpty())
+            writeLine(timeStamp(haveTimes ? timesMsOfDay[i] : -1) + " " + line);
+    }
 }
 
 void Logger::writeLogTXTParsedData(QStringList labelList, QList<double> dataList, const QList<long> &timesMsOfDay)
@@ -158,10 +162,15 @@ void Logger::writeLogTXTParsedData(QStringList labelList, QList<double> dataList
     {
         QStringList parts;
         for (auto i = record.first; i < record.second; ++i)
-            parts.append(labelList[i] + " " + QString::number(dataList[i], 'g', 10));
+            parts.append(labelList[i] + " " + exactNumber(dataList[i]));
         const long time = record.first < timesMsOfDay.count() ? timesMsOfDay[record.first] : -1;
         writeLine(timeStamp(time) + " " + parts.join(" :: "));
     }
+}
+
+QString Logger::csvColumnName(const QString &label)
+{
+    return label == timeColumnLabel ? label + " (device)" : label;
 }
 
 void Logger::rewriteCSVHeader()
@@ -193,6 +202,9 @@ void Logger::writeLogCSV(QStringList labelList, QList<double> dataList, const QL
     if (logFile == nullptr || count == 0)
         return;
     labelList = labelList.mid(0, count);
+    if (addTime)
+        for (auto &label : labelList)
+            label = csvColumnName(label);
 
     bool headerChanged = false;
 
@@ -225,7 +237,7 @@ void Logger::writeLogCSV(QStringList labelList, QList<double> dataList, const QL
         {
             const int index = recordLabels.indexOf(column);
             if (index >= 0)
-                row.append(QString::number(dataList[record.first + index], 'g', 10));
+                row.append(exactNumber(dataList[record.first + index]));
             else if (column == timeColumnLabel && addTime)
                 row.append(timeStamp(time));
             else

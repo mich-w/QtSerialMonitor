@@ -20,8 +20,23 @@ QList<PortIdentity> PortIdentity::available()
     return result;
 }
 
-QString PortIdentity::findMatch(const PortIdentity &wanted, const QList<PortIdentity> &candidates)
+QStringList PortIdentity::stillPresent(const QStringList &names, const QList<PortIdentity> &ports)
 {
+    QStringList result;
+    for (const auto &port : ports)
+        if (names.contains(port.portName))
+            result.append(port.portName);
+    return result;
+}
+
+QString PortIdentity::findMatch(const PortIdentity &wanted, const QList<PortIdentity> &allCandidates, const QStringList &otherPorts)
+{
+    // Another board of the same model that was plugged in all along is never a match.
+    QList<PortIdentity> candidates;
+    for (const auto &candidate : allCandidates)
+        if (!otherPorts.contains(candidate.portName))
+            candidates.append(candidate);
+
     // 1. Unique USB serial number - survives a change of port name (ttyUSB0 -> ttyUSB1, COM3 -> COM5).
     if (!wanted.serialNumber.isEmpty())
     {

@@ -1,4 +1,5 @@
 #include "csvexport.h"
+#include "numberformat.h"
 
 #include <QAbstractItemModel>
 #include <QFile>
@@ -39,7 +40,7 @@ bool CsvExport::writeColumns(const QString &path, const QStringList &labels, con
             if (c > 0)
                 out << separator;
             if (row < qsizetype(columns[c].count()))
-                out << QString::number(columns[c][row], 'g', 10);
+                out << exactNumber(columns[c][row]);
         }
         out << '\n';
     }
@@ -66,6 +67,13 @@ bool CsvExport::writeTable(const QString &path, const QAbstractItemModel *model,
 
     QTextStream out(&file);
     auto cell = [](const QString &text) { return text.isEmpty() ? QString() : quoted(text); };
+    // Numbers are exported in full, the display text is rounded.
+    auto cellText = [model](int row, int column)
+    {
+        const QModelIndex index = model->index(row, column);
+        const QVariant raw = index.data(Qt::EditRole);
+        return raw.userType() == QMetaType::Double ? exactNumber(raw.toDouble()) : index.data().toString();
+    };
 
     for (int column = 0; column < model->columnCount(); ++column)
         out << (column > 0 ? QString(separator) : QString()) << cell(model->headerData(column, Qt::Horizontal).toString());
@@ -74,7 +82,7 @@ bool CsvExport::writeTable(const QString &path, const QAbstractItemModel *model,
     for (int row = 0; row < model->rowCount(); ++row)
     {
         for (int column = 0; column < model->columnCount(); ++column)
-            out << (column > 0 ? QString(separator) : QString()) << cell(model->index(row, column).data().toString());
+            out << (column > 0 ? QString(separator) : QString()) << cell(cellText(row, column));
         out << '\n';
     }
 

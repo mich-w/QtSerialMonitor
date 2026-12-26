@@ -1,6 +1,9 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
+#include <algorithm>
+#include <iterator>
+
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
@@ -50,6 +53,12 @@ void MainWindow::handleSerialConnectionLost(const QString &reason)
     serialPipeline.flush();
     serial.end();
 
+    // Everything else that is plugged in now is another device, even if it looks the same.
+    otherPortsAtLoss.clear();
+    for (const auto &port : PortIdentity::available())
+        if (port.portName != connectedPort.portName)
+            otherPortsAtLoss.append(port.portName);
+
     waitingForReconnect = true;
     reconnectTimer.start();
     ui->pushButtonSerialConnect->setText("Reconnecting... (click to cancel)");
@@ -58,7 +67,8 @@ void MainWindow::handleSerialConnectionLost(const QString &reason)
 
 void MainWindow::tryReconnect()
 {
-    const QString portName = PortIdentity::findMatch(connectedPort, knownPorts);
+    otherPortsAtLoss = PortIdentity::stillPresent(otherPortsAtLoss, knownPorts);
+    const QString portName = PortIdentity::findMatch(connectedPort, knownPorts, otherPortsAtLoss);
     if (portName.isEmpty())
         return;
 
@@ -128,6 +138,7 @@ void MainWindow::createTimers()
 
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &MainWindow::applyTheme);
 
+    updatePartialLineTimeout();
     connectTransport(&serial, &serialPipeline);
     connectTransport(&demo, &serialPipeline); // demo stands in for a serial device
     connectTransport(&networkUDP, &udpPipeline);
@@ -328,6 +339,7 @@ void MainWindow::setupChartOptions()
     viewForm->addRow("Plotting:", ui->pushButtonEnablePlot);
 
     ui->spinBoxMaxGraphs->setPrefix(QString());
+    ui->spinBoxMaxGraphs->setKeyboardTracking(false); // typing "15" must not limit to 1 graph on the way
     ui->spinBoxMaxGraphs->setSuffix(QString());
     ui->spinBoxMaxTimeRange->setPrefix(QString());
     ui->spinBoxMaxTimeRange->setSuffix(" s");
@@ -1140,9 +1152,10 @@ namespace
     // Widgets whose state is saved between sessions. Order matters on load:
     // some toggles reset other widgets (e.g. auto logging clears the file name).
     const QStringList persistentWidgets = {
+    "comboBoxLogFormat", // before the log file name, it sets the extension
     "checkBoxAppendDate", "checkBoxAutoLogging", "checkBoxAutoReconnect", "checkBoxAutoRefresh",
     "checkBoxAutoRescaleY", "checkBoxAutoSaveBuffer", "checkBoxAutoScrollLogTable",
-    "checkBoxAutoSizeColumnsLogTable", "checkBoxAutoTrack", "checkBoxDTR",
+    "checkBoxAutoSizeColumnsLogTable", "checkBoxAutoTrack", "checkBoxClearRAMOnReset", "checkBoxDTR",
     "checkBoxEnableTracer", "checkBoxRAMClearChart",
     "checkBoxScrollToButtom", "checkBoxSendKey", "checkBoxShowControlChars",
     "checkBoxSimplifyLog", "checkBoxTableAutoResize", "checkBoxTruncateFileOnSave",
@@ -1209,6 +1222,10 @@ void MainWindow::settingsLoadAll()
 
     // ----- Widgets ----- //
     WidgetSettings::load(settings, this, persistentWidgets);
+
+    // The log format was not saved before 2.0.0: take it from the file name, so CSV never goes into a .txt log.
+    if (!settings.contains("GUI_Elements/comboBoxLogFormat.currentIndex") && ui->lineEditSaveFileName->text().endsWith(".txt", Qt::CaseInsensitive))
+        ui->comboBoxLogFormat->setCurrentIndex(ui->comboBoxLogFormat->findText(".txt"));
 
     // Baud rate is saved as the number, so typed-in custom rates survive a restart.
     // Older versions saved the list position.
@@ -1492,7 +1509,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             ui->textBrowserLogs->verticalScrollBar()->setValue(ui->textBrowserLogs->verticalScrollBar()->maximum());
             return true;
         }
-        if (ui->checkBoxSendKey->isChecked() && !keyEvent->text().isEmpty())
+        const bool isEditingShortcut = keyEvent->matches(QKeySequence::Copy) || keyEvent->matches(QKeySequence::SelectAll);
+        if (ui->checkBoxSendKey->isChecked() && !keyEvent->text().isEmpty() && !isEditingShortcut)
         {
             sendText(keyEvent->text());
             return true;
@@ -1982,7 +2000,7 @@ void MainWindow::addLogBytes(QByteArray bytes, bool hexToBinary, bool appendAsLi
     }
 }
 
-void MainWindow::processLogWrite(QString rawLine, QStringList labelList, QList<double> dataList, QList<long> timeList)
+void MainWindow::processLogWrite(QString rawLines, QStringList labelList, QList<double> dataList, QList<long> timeList, const QList<long> &arrivalTimes)
 {
     // The time column uses when each line arrived - but only when times are times of day (system clock).
     const QList<long> times = ui->comboBoxClockSource->currentIndex() == 0 ? timeList : QList<long>();
@@ -1992,7 +2010,7 @@ void MainWindow::processLogWrite(QString rawLine, QStringList labelList, QList<d
         if (ui->comboBoxLogFormat->currentIndex() == 1)
         {
             if (ui->comboBoxLoggingMode->currentIndex() == 0)
-                fileLogger.writeLogTXTLine(rawLine, ui->checkBoxSimplifyLog->isChecked());
+                fileLogger.writeLogTXTLine(rawLines, ui->checkBoxSimplifyLog->isChecked(), arrivalTimes);
             else if (ui->comboBoxLoggingMode->currentIndex() == 1)
                 fileLogger.writeLogTXTParsedData(labelList, dataList, times);
         }
@@ -2047,7 +2065,7 @@ void MainWindow::processIncomingLines(const QString &lines, const QList<long> &a
     QList<long> timeStamps = parser.getListTimeStamp();
 
     this->processChart(labelList, numericDataList, timeStamps);
-    this->processLogWrite(lines, labelList, numericDataList, timeStamps);
+    this->processLogWrite(lines, labelList, numericDataList, timeStamps, arrivalTimes);
     this->saveToRAM(labelList, numericDataList, timeStamps, ui->comboBoxRAMSaveMode->currentIndex(), lines);
     this->processTable(labelList, numericDataList, timeStamps);
     this->updateOrientation(labelList, numericDataList);
@@ -2059,6 +2077,7 @@ void MainWindow::clearGraphData(bool replot)
     {
         ui->widgetChart->graph(i)->data().data()->clear();
     }
+    hiddenGraphs.clear();
 
     if (replot)
         ui->widgetChart->replot();
@@ -2100,6 +2119,79 @@ void MainWindow::sendUDPDatagram(QString message)
 
 }
 
+// "Show graphs" option. Labels are matched exactly: "Graph 1" != "Graph 10".
+bool MainWindow::isGraphWanted(const QString &label, const QStringList &customLabels) const
+{
+    switch (ui->comboBoxGraphDisplayMode->currentIndex())
+    {
+    case 1:
+        return customLabels.contains(label);
+    case 2:
+        return !customLabels.contains(label);
+    default:
+        return true;
+    }
+}
+
+// Adds a graph to the chart, with its data if it was hidden by the options so far.
+void MainWindow::addChartGraph(const QString &label)
+{
+    const HiddenGraph hidden = hiddenGraphs.take(label);
+    QCPGraph *graph = ui->widgetChart->addGraph();
+    graph->setName(label);
+    if (hidden.data)
+        graph->setData(hidden.data);
+
+    // Colours come from the theme palette and don't change when more graphs are added.
+    graph->setProperty("colorIndex", hidden.colorIndex >= 0 ? hidden.colorIndex : graphColorIndex++);
+    styleGraph(graph);
+    missingCount.insert(label, 0);
+}
+
+// Show graphs, Labels or Max graphs changed: graphs that don't fit any more are set aside with their data,
+// the ones that fit now come back. Nothing is lost, whatever is in the parser memory.
+void MainWindow::applyGraphOptions()
+{
+    const QStringList customLabels = customGraphLabels();
+    const int maxGraphs = ui->spinBoxMaxGraphs->value();
+
+    QList<QCPGraph *> unwanted;
+    int shown = 0;
+    for (auto i = 0; i < ui->widgetChart->graphCount(); ++i)
+    {
+        QCPGraph *graph = ui->widgetChart->graph(i);
+        if (isGraphWanted(graph->name(), customLabels) && shown < maxGraphs)
+            ++shown;
+        else
+            unwanted.append(graph);
+    }
+    for (QCPGraph *graph : unwanted)
+    {
+        hiddenGraphs.insert(graph->name(), {graph->data(), graph->property("colorIndex").toInt(), hiddenGraphOrder++});
+        missingCount.remove(graph->name());
+        if (phaseTracer != nullptr && phaseTracer->graph() == graph)
+            phaseTracer->setGraph(nullptr);
+        ui->widgetChart->removeGraph(graph);
+    }
+
+    QStringList labels = hiddenGraphs.keys();
+    std::sort(labels.begin(), labels.end(), [this](const QString &a, const QString &b)
+              {
+                  // Graphs that were on the chart before come back first, then the others as they appeared.
+                  const HiddenGraph &first = hiddenGraphs[a], &second = hiddenGraphs[b];
+                  if ((first.colorIndex >= 0) != (second.colorIndex >= 0))
+                      return first.colorIndex >= 0;
+                  return first.colorIndex >= 0 ? first.colorIndex < second.colorIndex : first.order < second.order;
+              });
+    for (const QString &label : labels)
+        if (ui->widgetChart->graphCount() < maxGraphs && isGraphWanted(label, customLabels))
+            addChartGraph(label);
+
+    chartDataModel.invalidate();
+    requestChartRefresh();
+    ui->widgetChart->replot();
+}
+
 void MainWindow::processChart(QStringList labelList, QList<double> numericDataList, QList<long> timeStampsList)
 {
     if (timeStampsList.count() == 0 || labelList.count() == 0 || numericDataList.count() == 0 || ui->pushButtonEnablePlot->isChecked())
@@ -2109,37 +2201,35 @@ void MainWindow::processChart(QStringList labelList, QList<double> numericDataLi
     if (*std::min_element(timeStampsList.cbegin(), timeStampsList.cend()) / 1000.0 < chartDataModel.lastKey())
         chartDataModel.invalidate();
 
-    foreach (auto label, labelList)
+    QSet<QString> charted;
+    for (auto i = 0; i < ui->widgetChart->graphCount(); ++i)
+        charted.insert(ui->widgetChart->graph(i)->name());
+
+    const QStringList customLabels = customGraphLabels();
+    for (const QString &label : labelList)
     {
-        bool canAddGraph = true;
-        if (ui->widgetChart->graphCount() > 0)
+        if (charted.contains(label))
+            continue;
+        if (isGraphWanted(label, customLabels) && ui->widgetChart->graphCount() < ui->spinBoxMaxGraphs->value())
         {
-            for (auto i = 0; i < ui->widgetChart->graphCount(); ++i)
-            {
-                if (ui->widgetChart->graph(i)->name() == label)
-                {
-                    canAddGraph = false;
-                    break;
-                }
-            }
+            addChartGraph(label);
+            charted.insert(label);
         }
+        else if (!hiddenGraphs.contains(label)) // recorded, in case the options change
+            hiddenGraphs.insert(label, {QSharedPointer<QCPGraphDataContainer>::create(), -1, hiddenGraphOrder++});
+    }
 
-        if (canAddGraph && ui->widgetChart->graphCount() < ui->spinBoxMaxGraphs->value() &&
-
-            ((ui->comboBoxGraphDisplayMode->currentIndex() == 0) ||
-
-             (ui->comboBoxGraphDisplayMode->currentIndex() == 1 && customGraphLabels().contains(label)) || // exact match:
-             (ui->comboBoxGraphDisplayMode->currentIndex() == 2 && !customGraphLabels().contains(label))))  // "Graph 1" != "Graph 10"
-        {
-            ui->widgetChart->addGraph();
-            ui->widgetChart->graph()->setName(label);
-
-            // Colours come from the theme palette and don't change when more graphs are added.
-            ui->widgetChart->graph()->setProperty("colorIndex", graphColorIndex++);
-            styleGraph(ui->widgetChart->graph());
-
-            missingCount.insert(label, 0);
-        }
+    for (auto j = 0; j < labelList.count(); ++j)
+    {
+        const auto hidden = hiddenGraphs.constFind(labelList[j]);
+        if (hidden != hiddenGraphs.constEnd() && timeStampsList[j] > 0)
+            hidden->data->add(QCPGraphData(timeStampsList[j] / 1000.0, numericDataList[j]));
+    }
+    for (auto hidden = hiddenGraphs.begin(); hidden != hiddenGraphs.end();)
+    {
+        if (ui->spinBoxMaxTimeRange->value() > 0)
+            hidden->data->removeBefore((timeStampsList.last() / 1000.0) - ui->spinBoxMaxTimeRange->value());
+        hidden = hidden->data->isEmpty() ? hiddenGraphs.erase(hidden) : std::next(hidden);
     }
 
     for (auto i = ui->widgetChart->graphCount() - 1; i >= 0; --i) // backwards - graphs may be removed
@@ -2258,6 +2348,7 @@ void MainWindow::clearGraphs(bool replot)
         phaseTracer->setGraph(nullptr); // tracer keeps a raw pointer to its graph
 
     ui->widgetChart->clearGraphs();
+    hiddenGraphs.clear();
     missingCount.clear();
     graphColorIndex = 0;
 
@@ -2464,7 +2555,7 @@ void MainWindow::on_pushButtonClearAll_clicked()
 
     clearParsedDataTable();
 
-    if (ui->checkBoxRAMClearChart->isChecked())
+    if (ui->checkBoxClearRAMOnReset->isChecked())
         parser.clearStorage();
 }
 
@@ -2504,8 +2595,7 @@ QStringList MainWindow::customGraphLabels() const
 void MainWindow::on_lineEditCustomParsingRules_editingFinished()
 {
     ui->lineEditCustomParsingRules->setText(customGraphLabels().join(" || "));
-    clearGraphs(true);
-    loadFromRAM(false);
+    applyGraphOptions();
 }
 
 void MainWindow::on_spinBoxMaxGraphs_valueChanged(int arg1)
@@ -2518,10 +2608,7 @@ void MainWindow::on_spinBoxMaxGraphs_valueChanged(int arg1)
     else
         ui->spinBoxMaxGraphs->setPalette(QPalette());
 
-    this->clearGraphs(false);
-    this->loadFromRAM(false);
-
-    ui->widgetChart->replot();
+    applyGraphOptions();
 }
 
 void MainWindow::on_spinBoxMaxLines_valueChanged(int arg1)
@@ -2577,6 +2664,21 @@ void MainWindow::on_comboBoxTracerStyle_currentTextChanged(const QString &)
     }
 }
 
+// Logging that was switched on before connecting starts now. Switched off with a message if the file can't be opened.
+void MainWindow::startStandbyLog()
+{
+    if (!ui->pushButtonLogging->isChecked() || fileLogger.isOpen())
+        return;
+    if (fileLogger.beginLog(ui->lineEditSaveLogPath->text(), ui->checkBoxAutoLogging->isChecked(), ui->lineEditSaveFileName->text(), ui->checkBoxTruncateFileOnSave->isChecked()))
+        return;
+
+    addLog("App >>\t Unable to open the log file in " + ui->lineEditSaveLogPath->text() + " - logging is off!", true);
+    if (ui->checkBoxAutoLogging->isChecked())
+        ui->checkBoxAutoLogging->setChecked(false); // also switches the button off
+    else
+        ui->pushButtonLogging->setChecked(false);
+}
+
 bool MainWindow::openSerialPort(const QString &portName)
 {
     const bool opened = serial.begin(portName, ui->comboBoxBaudRates->currentText().toInt(),
@@ -2589,8 +2691,7 @@ bool MainWindow::openSerialPort(const QString &portName)
     serialPipeline.reset();
     parser.restartChartTimer();
 
-    if (ui->pushButtonLogging->isChecked() && fileLogger.isOpen() == false) // logger on standby ?
-        fileLogger.beginLog(ui->lineEditSaveLogPath->text(), ui->checkBoxAutoLogging->isChecked(), ui->lineEditSaveFileName->text(), ui->checkBoxTruncateFileOnSave->isChecked());
+    startStandbyLog();
 
     connectedPort = PortIdentity::fromInfo(QSerialPortInfo(portName));
     addLog("App >>\t Serial port opened. " + serial.getSerialInfo() + " DTR: " + QString::number(ui->checkBoxDTR->isChecked()), true);
@@ -2631,8 +2732,7 @@ void MainWindow::on_pushButtonSerialConnect_toggled(bool checked)
             parser.restartChartTimer();
             demo.start(demoRate);
 
-            if (ui->pushButtonLogging->isChecked() && fileLogger.isOpen() == false)
-                fileLogger.beginLog(ui->lineEditSaveLogPath->text(), ui->checkBoxAutoLogging->isChecked(), ui->lineEditSaveFileName->text(), ui->checkBoxTruncateFileOnSave->isChecked());
+            startStandbyLog();
 
             addLog("App >>\t Demo device started (" + QString::number(demo.rate()) + " samples/s). Anything you send is echoed back.", true);
             ui->pushButtonSerialConnect->setText("Disconnect");
@@ -2652,6 +2752,8 @@ void MainWindow::on_pushButtonSerialConnect_toggled(bool checked)
             stopReconnecting();
             addLog("App >>\t Reconnecting cancelled.", true);
             ui->pushButtonSerialConnect->setText("Connect");
+            if (!ui->pushButtonUDPConnect->isChecked())
+                fileLogger.closeFile(); // the next device gets its own log
             return;
         }
 
@@ -2822,8 +2924,7 @@ void MainWindow::on_pushButtonUDPConnect_toggled(bool checked)
             udpPipeline.reset();
             parser.restartChartTimer();
 
-            if (ui->pushButtonLogging->isChecked() && fileLogger.isOpen() == false)
-                fileLogger.beginLog(ui->lineEditSaveLogPath->text(), ui->checkBoxAutoLogging->isChecked(), ui->lineEditSaveFileName->text(), ui->checkBoxTruncateFileOnSave->isChecked());
+            startStandbyLog();
 
 
             addLog("App >>\t UDP port opened.", true);
@@ -2931,6 +3032,11 @@ void MainWindow::on_checkBoxAutoLogging_toggled(bool checked)
         ui->lineEditSaveFileName->setText(withLogExtension(autoLogFileName));
 
         ui->pushButtonLogging->setChecked(true); // Trigger begin log
+        if (!ui->pushButtonLogging->isChecked()) // the file could not be opened
+        {
+            ui->checkBoxAutoLogging->setChecked(false);
+            return;
+        }
         ui->pushButtonLogging->setText("Auto");
     }
     else
@@ -2974,9 +3080,18 @@ void MainWindow::on_pushButtonLogPath_clicked()
         ui->lineEditSaveLogPath->setText(newPath);
 }
 
+// In the canReadLine modes unfinished text is shown soon, but a device may pause in the middle of a line
+// (print a label, then wait for the sensor) - give it time before the line is parsed as it is.
+void MainWindow::updatePartialLineTimeout()
+{
+    const bool waitsForLines = ui->comboBoxSerialReadMode->currentIndex() <= canReadLine_ReadAll;
+    serialPipeline.setPartialLineTimeout(waitsForLines ? 2000 : 100);
+}
+
 void MainWindow::on_comboBoxSerialReadMode_currentIndexChanged(int index)
 {
     serial.setReadMode(index);
+    updatePartialLineTimeout();
 }
 
 void MainWindow::on_actionAbout_Qt_triggered()
@@ -3104,7 +3219,6 @@ bool MainWindow::importFile(const QString &path)
     options.useExternalClockLabel = ui->comboBoxClockSource->currentIndex() == 1;
     options.clockLabel = ui->lineEditExternalClockLabel->text();
 
-    this->clearGraphs(true);
     if (!fileReader.load(path, options))
         return false;
 
@@ -3138,6 +3252,13 @@ void MainWindow::handleFileLoaded(const FileReader::Result &result)
         return;
     }
 
+    if (result.values.isEmpty())
+    {
+        addLog("App >>\t No values found in " + importFileName + ".", true);
+        return;
+    }
+
+    clearGraphs(true); // only now - a cancelled or failed import keeps the chart
     parser.clearStorage();
     chartDataModel.invalidate();
     this->processChart(result.labels, result.values, result.timeStamps);
@@ -3271,8 +3392,7 @@ void MainWindow::on_comboBoxLogFormat_currentIndexChanged(int index)
 
 void MainWindow::on_comboBoxGraphDisplayMode_currentIndexChanged(int index)
 {
-    clearGraphs(true);
-    loadFromRAM(0);
+    applyGraphOptions();
 
     QPalette paletteRed;
     paletteRed.setColor(QPalette::Text, ThemeManager::instance().colors().warning);

@@ -47,6 +47,28 @@ private slots:
         QCOMPARE(PortIdentity::findMatch(wanted, now), QString("COM7"));
     }
 
+    void boardThatWasThereAllAlongIsNotMatched() // auto-reconnect used to open the second CH340
+    {
+        const auto lost = port("ttyUSB1", {}, 0x1a86, 0x7523, "USB Serial");
+        const auto other = port("ttyUSB0", {}, 0x1a86, 0x7523, "USB Serial");
+        const QStringList others = {"ttyUSB0"};
+        QCOMPARE(PortIdentity::findMatch(lost, {other}, others), QString());
+        QCOMPARE(PortIdentity::findMatch(lost, {other, port("ttyUSB2", {}, 0x1a86, 0x7523, "USB Serial")}, others), QString("ttyUSB2"));
+
+        // The same for adapters that share a factory serial number.
+        const auto lostSerial = port("ttyUSB1", "0001", 0x10c4, 0xea60);
+        const auto otherSerial = port("ttyUSB0", "0001", 0x10c4, 0xea60);
+        QCOMPARE(PortIdentity::findMatch(lostSerial, {otherSerial}, others), QString());
+        QCOMPARE(PortIdentity::findMatch(lostSerial, {otherSerial, lostSerial}, others), QString("ttyUSB1"));
+    }
+
+    void namesThatDisappearedMayBeReused() // a whole hub unplugged: the names can come back swapped
+    {
+        const QStringList others = {"ttyUSB0", "ttyS0"};
+        QCOMPARE(PortIdentity::stillPresent(others, {port("ttyS0"), port("ttyUSB5")}), QStringList{"ttyS0"});
+        QCOMPARE(PortIdentity::stillPresent(others, {}), QStringList());
+    }
+
     void otherUsbDeviceOnSameNameIsNotMatched()
     {
         const auto wanted = port("ttyUSB0", {}, 0x0403, 0x6001);

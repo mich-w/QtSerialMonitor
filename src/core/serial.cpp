@@ -4,6 +4,10 @@ Serial::Serial(QObject *parent) : Transport(parent)
 {
     serialDevice = new QSerialPort(this);
     connect(serialDevice, &QSerialPort::errorOccurred, this, &Serial::handleError);
+
+    unfinishedLineTimer.setSingleShot(true);
+    unfinishedLineTimer.setInterval(UnfinishedLineTimeoutMs);
+    connect(&unfinishedLineTimer, &QTimer::timeout, this, &Serial::readUnfinishedLine);
 }
 
 void Serial::handleError(QSerialPort::SerialPortError error)
@@ -44,6 +48,21 @@ void Serial::readString()
         break;
     }
 
+    if (serialDevice->bytesAvailable() > MaxUnfinishedLineBytes)
+        chunk.append(serialDevice->readAll());
+
+    if (serialDevice->bytesAvailable() > 0)
+        unfinishedLineTimer.start(); // restarts with every read: counts quiet time
+    else
+        unfinishedLineTimer.stop();
+
+    if (!chunk.isEmpty())
+        emit dataReceived(chunk, false);
+}
+
+void Serial::readUnfinishedLine()
+{
+    const QByteArray chunk = serialDevice->isOpen() ? serialDevice->readAll() : QByteArray();
     if (!chunk.isEmpty())
         emit dataReceived(chunk, false);
 }
@@ -232,6 +251,7 @@ bool Serial::begin(QString parsedPortName, qint32 parsedBaudRate, QString dataBi
 bool Serial::end()
 {
     disconnect(serialDevice, SIGNAL(readyRead()), this, SLOT(readString()));
+    unfinishedLineTimer.stop();
 
     serialDevice->clear();
     serialDevice->close();

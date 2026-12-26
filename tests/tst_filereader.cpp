@@ -1,4 +1,5 @@
 #include "filereader.h"
+#include "localtime.h"
 
 #include <QTemporaryDir>
 #include <QSignalSpy>
@@ -18,6 +19,8 @@ class TestFileReader : public QObject
     }
 
 private slots:
+    void initTestCase() { useNonUtcTimeZone(); }
+
     void timeRangeFromHeadAndTail()
     {
         QTemporaryDir dir;
@@ -34,8 +37,8 @@ private slots:
         QFile file(writeFile(dir, "2024-01-01T08:00:00.000Z x\n2024-01-01T09:15:00.000Z y\n"));
 
         const auto range = FileReader::getFileTimeRange(&file);
-        QCOMPARE(range.first(), QTime(8, 0));
-        QCOMPARE(range.last(), QTime(9, 15));
+        QCOMPARE(long(range.first().msecsSinceStartOfDay()), localMs(8));
+        QCOMPARE(long(range.last().msecsSinceStartOfDay()), localMs(9, 15));
     }
 
     void noTimestampsReturnsInvalid() // previously undefined behaviour (missing return)
@@ -72,7 +75,7 @@ private slots:
         QVERIFY(result.error.isEmpty());
         QVERIFY(!result.cancelled);
         QCOMPARE(result.values, (QList<double>{1, 2}));
-        QCOMPARE(result.timeStamps.last(), long(QTime(10, 0, 1).msecsSinceStartOfDay()));
+        QCOMPARE(result.timeStamps.last(), localMs(10, 0, 1));
         QVERIFY(!reader.isBusy());
     }
 

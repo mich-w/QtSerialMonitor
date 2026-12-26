@@ -79,6 +79,7 @@ add_library(qtsm_core STATIC
     src/core/filereader.cpp   src/core/filereader.h
     src/core/logger.cpp       src/core/logger.h
     src/core/networkudp.cpp   src/core/networkudp.h
+    src/core/numberformat.h
     src/core/parser.cpp       src/core/parser.h
     src/core/portidentity.cpp src/core/portidentity.h
     src/core/portscanner.cpp  src/core/portscanner.h

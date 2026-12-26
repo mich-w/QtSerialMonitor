@@ -176,6 +176,19 @@ private:
     QCPItemTracer *phaseTracer = nullptr;
     QHash<QString, int> missingCount; // per graph name: consecutive updates without new data
     int graphColorIndex = 0;
+
+    // Graphs the options keep off the chart (Show graphs, Max graphs) - still recorded, so they can come back.
+    struct HiddenGraph
+    {
+        QSharedPointer<QCPGraphDataContainer> data;
+        int colorIndex = -1; // -1 = never shown yet
+        int order = 0;
+    };
+    QHash<QString, HiddenGraph> hiddenGraphs;
+    int hiddenGraphOrder = 0;
+    bool isGraphWanted(const QString &label, const QStringList &customLabels) const;
+    void addChartGraph(const QString &label);
+    void applyGraphOptions();
     QString controlCharactersVisibleConvert(QString text);
     QTimer *radioButtonTimer;
     QTimer *serialDeviceCheckTimer;
@@ -206,6 +219,7 @@ private:
     void scrollChartHistory(int valueMs);
     void updateHistoryScrollBar();
     PortIdentity connectedPort; // remembered for auto-reconnect
+    QStringList otherPortsAtLoss; // ports of other devices, never reconnect to these
     QTimer reconnectTimer;
     PortScanner portScanner;
     QList<PortIdentity> knownPorts; // result of the last background scan
@@ -261,7 +275,9 @@ private:
     void showChartAtTime(double key);      // centre the chart on this time
     void goToChartViewInSamples();         // select the first row of the time the chart shows
     QPointer<QCPItemStraightLine> sampleMarker;
-    void processLogWrite(QString rawLine, QStringList labelList, QList<double> dataList, QList<long> timeList);
+    void processLogWrite(QString rawLines, QStringList labelList, QList<double> dataList, QList<long> timeList, const QList<long> &arrivalTimes);
+    void startStandbyLog();
+    void updatePartialLineTimeout();
     void processTable(QStringList labels, QList<double> values, QList<long> timeStamps);
     void clearParsedDataTable();
     void refreshParsedDataTable();

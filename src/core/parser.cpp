@@ -1,4 +1,5 @@
 #include "parser.h"
+#include "logger.h"
 
 #include <QHash>
 #include <QDateTime>
@@ -111,7 +112,7 @@ QTime Parser::findTimeStamp(const QStringList &tokens) const
         {
             QDateTime dateTime = QDateTime::fromString(token, Qt::ISODateWithMs);
             if (dateTime.isValid())
-                return dateTime.time();
+                return dateTime.toLocalTime().time(); // logs are in UTC, the chart shows local time
         }
 
         for (const auto &timeFormat : searchTimeFormatList)
@@ -282,7 +283,10 @@ void Parser::parseCSV(QString inputString, bool useExternalLabel, QString extern
     if (hasHeader)
         firstDataLine = 1;
 
-    const int clockColumn = useExternalLabel && !externalClockLabel.isEmpty() ? csvLabels.indexOf(externalClockLabel) : -1;
+    int clockColumn = useExternalLabel && !externalClockLabel.isEmpty() ? csvLabels.indexOf(externalClockLabel) : -1;
+    // Our own logs keep a device value called "time" in a separate column.
+    if (const int renamed = clockColumn >= 0 ? csvLabels.indexOf(Logger::csvColumnName(externalClockLabel)) : -1; renamed >= 0)
+        clockColumn = renamed;
 
     for (auto l = firstDataLine; l < lineCount; ++l)
     {

@@ -20,6 +20,19 @@ send, background file loading, and a long list of crash and data-correctness fix
 - Samples table linked with the chart: the selected row is marked with a vertical line, double-click a row to show that time on the chart, "Go to chart view" jumps to the rows the chart shows.
 
 ### Fixed
+- Ctrl+C and Ctrl+A in the text view work again when "Send key presses" is on; they were sent to the device.
+- Auto-reconnect no longer opens another board of the same model that was plugged in all along.
+- If the log file can't be opened when a connection starts, a message is shown and logging is switched off. It looked active before.
+- The log format is kept between sessions; CSV rows could end up in a `.txt` log after a restart.
+- Raw text logs keep one line per received line, each with the time it arrived.
+- A device value called `time` no longer replaces the time stamps in CSV logs; it gets its own column, `time (device)`.
+- Cancelling a reconnect closes the log file, so the next device gets its own.
+- *Clear All* clears the parser memory only when *Clear on reset* is checked (it followed *Clear Chart on load*).
+- A cancelled import, or a file without values, keeps the chart.
+- Changing *Show graphs*, *Labels* or *Max graphs* keeps the recorded data, also with an empty parser memory.
+- Serial text without a line end (prompts such as `login:`, binary data) is shown after a short pause in every read mode.
+- Imported logs show local time instead of UTC.
+- Logs and exports keep all digits of a value instead of 6 or 10.
 - Exporting large data to CSV took hours: 200 000 rows now take well under a second (#7).
 - Points piled up on the same time stamp at high data rates. Each line now gets the time it arrived, and lines that arrive together are spread over the time since the previous chunk (#8).
 - Glitches with fast data: values split across two reads were plotted in halves. Fixed by parsing only complete lines; a test feeds the reporter's sketch output split at every possible point (#9).

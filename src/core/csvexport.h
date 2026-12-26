@@ -13,7 +13,8 @@ namespace CsvExport
     bool writeColumns(const QString &path, const QStringList &labels, const QList<QList<double>> &columns,
                       QChar separator = ',', QString *error = nullptr);
 
-    // Header + display text of every cell, quoted (quotes doubled); empty cells stay empty.
+    // Header + every cell, quoted (quotes doubled); empty cells stay empty. Display text, but numbers
+    // that the model offers as Qt::EditRole are written with all their digits.
     bool writeTable(const QString &path, const QAbstractItemModel *model, QChar separator = ',', QString *error = nullptr);
 
     QString quoted(const QString &text);

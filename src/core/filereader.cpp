@@ -92,7 +92,7 @@ static QTime findTimeInLine(const QString &line)
         {
             QDateTime dateTime = QDateTime::fromString(token, Qt::ISODateWithMs);
             if (dateTime.isValid())
-                return dateTime.time();
+                return dateTime.toLocalTime().time(); // same as Parser
         }
 
         for (const QString &timeFormat : searchTimeFormatList)
